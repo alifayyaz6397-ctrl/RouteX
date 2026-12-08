@@ -1,0 +1,29 @@
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python Cache & Compiled Files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment Variables & Secrets (Never commit API keys or passwords!)
+.env
+.env.*
+
+# IDE / Code Editor Folders
+.vscode/
+.idea/
+
+# OS Generated Files
+.DS_Store
+Thumbs.db
+
+# Distribution / Packaging / Testing
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.coverage
