@@ -1,0 +1,23 @@
+[
+  {
+    "id": "department_of_civil_engineering",
+    "name": "Department of Civil Engineering",
+    "type": "building",
+    "latitude": 31.579299,
+    "longitude": 74.357177
+  },
+  {
+    "id": "department_of_planning_architecture",
+    "name": "Department of Planning & Architecture",
+    "type": "building",
+    "latitude": 31.579259,
+    "longitude": 74.355799
+  },
+  {
+    "id": "uet",
+    "name": "UET",
+    "type": "",
+    "latitude": 31.578404,
+    "longitude": 74.357002
+  }
+]

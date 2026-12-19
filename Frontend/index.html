@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CampusPath · UET Lahore</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--ink:#1B2A27;--muted:#4B5563;--teal:#0F766E;--route:#C2410C;--ground:#EEF1EA;--line:#D9DDD6}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,Arial,sans-serif;color:var(--ink);height:100vh;display:flex;flex-direction:column}
+header{height:56px;background:var(--teal);color:#fff;display:flex;align-items:center;padding:0 20px;gap:12px;flex:none}
+header b{font-size:20px} header span{font-size:14px;opacity:.9}
+.app{flex:1;display:flex;min-height:0}
+aside{width:360px;flex:none;padding:16px;overflow:auto;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:12px}
+label,.lbl{font-size:13px;font-weight:600;color:var(--muted)}
+input,select,button{font:inherit;font-size:15px}
+input,select{width:100%;height:44px;padding:0 10px;border:1px solid #9CA3AF;border-radius:8px;background:#fff;color:var(--ink)}
+button{height:44px;border-radius:8px;border:1px solid #9CA3AF;background:#fff;cursor:pointer;color:var(--ink);font-weight:600}
+button.primary{background:var(--teal);border-color:var(--teal);color:#fff}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.stop{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 4px 0 10px;border:1px solid var(--line);border-radius:8px;background:#F6F7F4}
+.stop i{width:26px;height:26px;border-radius:50%;background:var(--route);color:#fff;font:700 13px/26px sans-serif;text-align:center;font-style:normal}
+.stop span{flex:1}.stop button{width:44px;border:0;background:none;font-size:20px;color:var(--muted)}
+#result{border:1px solid var(--line);border-radius:10px;padding:14px;font-size:14px;line-height:1.7}
+#result .big{font-size:26px;font-weight:700}
+#map{flex:1;background:var(--ground)}
+.leaflet-container{background:var(--ground);font:inherit}
+.pin{width:26px;height:26px;border-radius:50%;border:3px solid #fff;color:#fff;font:700 13px/20px sans-serif;text-align:center;box-shadow:0 1px 3px #0005}
+.dot{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--teal)}
+.leaflet-control-attribution{font-size:11px}
+@media(max-width:800px){.app{flex-direction:column}aside{width:100%;max-height:50vh}}
+</style>
+</head>
+<body>
+<header><b>CampusPath</b><span>UET Lahore · walking routes</span></header>
+<div class="app">
+<aside>
+  <div><label for="q">Search a place</label><input id="q" type="search" placeholder="e.g. Library"></div>
+  <div><label for="from">Start</label><select id="from"></select></div>
+  <div><div class="lbl">Destinations (in order)</div><div id="stops" style="display:flex;flex-direction:column;gap:8px;margin-top:6px"></div>
+  <p id="hint" style="font-size:13px;color:var(--muted);margin:8px 0 0">Click a place on the map to add a stop.</p></div>
+  <div class="row"><button class="primary" id="go">Find route</button><button id="clear" style="max-width:96px">Clear</button></div>
+  <div id="result" hidden></div>
+</aside>
+<div id="map"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const DATA = "../map_data/";            // serve the project ROOT, see README steps
+const API  = "/api/route";
+const map = L.map("map", {zoomControl:true, attributionControl:true, zoomSnap:0.25});
+map.attributionControl.addAttribution("Map data © OpenStreetMap contributors");
+let places = [], byId = {}, stops = [], startId = null;
+let routeLayer = L.layerGroup().addTo(map), markers = {};
+
+const get = f => fetch(DATA+f).then(r => { if(!r.ok) throw new Error(f); return r.json(); });
+
+// --- road styling: outline + white fill so roads look clean at every zoom
+const W = z => Math.max(2, (z-14)*1.6+3);
+let roadLayers = [];
+function roads(gj){
+  const foot = f => /footway|path|pedestrian|steps|track/.test(f.properties.highway);
+  const mk = (color, extra, filter) => L.geoJSON(gj, {filter, style: f => ({color, lineCap:"round", lineJoin:"round", interactive:false, ...extra(f)})}).addTo(map);
+  const main = f => !foot(f), small = foot;
+  const set = (l, k) => roadLayers.push([l, k]);
+  set(mk("#C3CABD", ()=>({weight:W(16)+3}), main), [1,3]);
+  set(mk("#FFFFFF", ()=>({weight:W(16)}),   main), [1,0]);
+  set(mk("#B7BFB0", ()=>({weight:1.5, dashArray:"4 4"}), small), [0,0]);
+  const fit = () => { const z = map.getZoom(); roadLayers.forEach(([l,[a,o]]) => { if(a) l.setStyle({weight: W(z)+o}); }); };
+  map.on("zoomend", fit); fit();
+}
+
+function slug(s){return s}
+function render(){
+  const sel = document.getElementById("from");
+  sel.innerHTML = places.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  sel.value = startId; 
+  const box = document.getElementById("stops"); box.innerHTML = "";
+  stops.forEach((id, i) => {
+    const d = document.createElement("div"); d.className = "stop";
+    d.innerHTML = `<i>${i+1}</i><span></span><button aria-label="Remove stop">×</button>`;
+    d.querySelector("span").textContent = byId[id].name;
+    d.querySelector("button").onclick = () => { stops.splice(i,1); render(); };
+    box.appendChild(d);
+  });
+  Object.entries(markers).forEach(([id, m]) => {
+    const i = stops.indexOf(id), isStart = id === startId;
+    m.setIcon(L.divIcon({className:"", iconSize:[26,26], iconAnchor:[13,13],
+      html: (isStart||i>=0) ? `<div class="pin" style="background:${isStart?"#15803D":"#C2410C"}">${isStart?"S":i+1}</div>` : `<div class="dot"></div>`}));
+  });
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function addStop(id){ if(id!==startId && !stops.includes(id)){ stops.push(id); render(); } }
+
+async function go(){
+  const out = document.getElementById("result"); out.hidden = false;
+  if(!stops.length){ out.textContent = "Add at least one destination."; return; }
+  out.textContent = "Calculating…"; routeLayer.clearLayers();
+  try{
+    const r = await fetch(API, {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({source_id:startId, destination_ids:stops})});
+    const d = await r.json(); if(!r.ok) throw new Error(d.detail || "No route found");
+    L.polyline(d.coordinates, {color:"#fff", weight:11, lineCap:"round"}).addTo(routeLayer);
+    L.polyline(d.coordinates, {color:"#C2410C", weight:6, lineCap:"round", lineJoin:"round"}).addTo(routeLayer);
+    map.fitBounds(L.latLngBounds(d.coordinates), {padding:[60,60]});
+    out.innerHTML = `<div class="big">${Math.round(d.total_distance_m).toLocaleString()} m · ≈ ${Math.round(d.estimated_time_min)} min</div>` +
+      (d.legs||[]).map(l => `${esc(byId[l.from]?.name||l.from)} → ${esc(byId[l.to]?.name||l.to)} · ${Math.round(l.distance_m)} m`).join("<br>");
+  }catch(e){ out.textContent = "Could not get a route: " + e.message + " (is the backend running?)"; }
+}
+
+(async () => {
+  const [bound, bld, rd] = await Promise.all([get("campus_boundary.geojson"), get("uet_buildings.geojson"), get("uet_roads.geojson")]);
+  const b = L.geoJSON(bound, {style:{color:"#0F766E", weight:2, dashArray:"6 6", fill:false, interactive:false}}).addTo(map);
+  map.fitBounds(b.getBounds()); map.setMaxBounds(b.getBounds().pad(0.3));
+  L.geoJSON(bld, {style:{color:"#C9D0C2", weight:1, fillColor:"#DDE3D6", fillOpacity:1, interactive:false}}).addTo(map);
+  roads(rd);
+  places = await get("locations.json"); places.forEach(p => byId[p.id] = p);
+  startId = places[0]?.id;
+  places.forEach(p => {
+    markers[p.id] = L.marker([p.latitude, p.longitude], {title:p.name}).addTo(map)  // [lat, lon] for Leaflet
+      .bindTooltip(p.name).on("click", () => addStop(p.id));
+  });
+  render();
+})().catch(e => alert("Could not load map data: " + e.message + "\nRun build_map.py, then serve the project root (see README)."));
+
+document.getElementById("from").onchange = e => { startId = e.target.value; stops = stops.filter(s => s!==startId); render(); };
+document.getElementById("go").onclick = go;
+document.getElementById("clear").onclick = () => { stops = []; routeLayer.clearLayers(); document.getElementById("result").hidden = true; render(); };
+document.getElementById("q").oninput = e => {
+  const t = e.target.value.toLowerCase(); const p = places.find(p => p.name.toLowerCase().includes(t));
+  if(t && p){ map.setView([p.latitude, p.longitude], 18); markers[p.id].openTooltip(); }
+};
+</script>
+</body>
+</html>

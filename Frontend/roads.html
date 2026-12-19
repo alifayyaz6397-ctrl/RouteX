@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CampusPath · Name roads</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Arial,sans-serif;color:#1B2A27;height:100vh;display:flex}
+aside{width:340px;flex:none;padding:14px;overflow:auto;border-right:1px solid #D9DDD6;display:flex;flex-direction:column;gap:10px;background:#fff}
+#map{flex:1;background:#EEF1EA}
+h1{font-size:18px;margin:0} p,small{font-size:13px;color:#4B5563;margin:0;line-height:1.5}
+button,select,input{font:inherit;font-size:14px;height:40px;padding:0 10px;border:1px solid #9CA3AF;border-radius:8px;background:#fff;color:#1B2A27}
+button{cursor:pointer;font-weight:600} button.primary{background:#0F766E;border-color:#0F766E;color:#fff} button.on{background:#FFEDD5;border-color:#C2410C}
+.row{display:flex;gap:8px}.row>*{flex:1}
+#sel{font-size:14px;background:#FFF7ED;border:1px solid #FDBA74;border-radius:8px;padding:8px}
+.item{display:flex;align-items:center;gap:8px;border:1px solid #D9DDD6;border-radius:8px;padding:4px 4px 4px 10px;font-size:14px;cursor:pointer}
+.item span{flex:1}.item small{white-space:nowrap}.item button{border:0;height:34px;width:34px;font-size:18px}
+.rl{background:#fff;border:1px solid #0F766E;color:#0F766E;font-weight:700;font-size:11px;padding:1px 5px;box-shadow:none}
+.rl:before{display:none}
+#coord{background:#FEE2E2;color:#991B1B;padding:8px;border-radius:8px;font-size:13px}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Name roads</h1>
+  <p><b>Click</b> a road piece to select it (click again to unselect). Click a piece of an <b>already named</b> road to select the whole road. <b>Box select</b> picks many pieces by dragging. Then type a name and press Save.</p>
+  <div id="coord" hidden></div>
+  <div class="row"><button id="box">Box select: off</button><button id="none">Unselect all</button></div>
+  <div id="sel">Nothing selected</div>
+  <input id="name" placeholder="Road name, e.g. Gate-4 Road">
+  <select id="type"><option>road</option><option>footpath</option><option>ring road</option><option>service road</option></select>
+  <div class="row"><button class="primary" id="save">Save road</button><button id="del">Remove name</button></div>
+  <button id="dl">Download roads_named.json</button>
+  <p id="count"></p>
+  <div id="list" style="display:flex;flex-direction:column;gap:6px"></div>
+</aside>
+<div id="map"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const DATA="../map_data/", KEY="campuspath_roads_v1";
+const map=L.map("map",{zoomSnap:0.25});
+const get=f=>fetch(DATA+f).then(r=>{ if(!r.ok) throw new Error(f); return r.json(); });
+const $=id=>document.getElementById(id);
+let segs={}, roads=[], sel=new Set(), boxMode=false, labels=[];   // segs: key -> {key,pts,len,mid,casing,line,hit}
+const roadOf=k=>roads.find(r=>r.segs.includes(k));
+const store=()=>{ try{ localStorage.setItem(KEY,JSON.stringify(roads)); }catch(e){} };
+const m=n=>Math.round(n).toLocaleString()+" m";
+
+function style(s){
+  const r=roadOf(s.key), on=sel.has(s.key);
+  s.line.setStyle(on?{color:"#C2410C",weight:7}:r?{color:"#0F766E",weight:5}:{color:"#9AA39A",weight:4});
+}
+function refresh(){
+  Object.values(segs).forEach(style);
+  labels.forEach(l=>map.removeLayer(l)); labels=[];
+  roads.forEach(r=>{ const k=r.segs[Math.floor(r.segs.length/2)]; if(!segs[k]) return;
+    labels.push(L.marker(segs[k].mid,{interactive:false,icon:L.divIcon({className:"",iconSize:[0,0]})}).addTo(map)
+      .bindTooltip(r.name,{permanent:true,direction:"center",className:"rl"})); });
+  let t=0; sel.forEach(k=>t+=segs[k].len);
+  $("sel").textContent=sel.size?`${sel.size} piece${sel.size>1?"s":""} selected · ${m(t)}`:"Nothing selected";
+  const box=$("list"); box.innerHTML="";
+  roads.forEach(r=>{ const d=document.createElement("div"); d.className="item";
+    d.innerHTML=`<span></span><small></small><button title="Remove">×</button>`;
+    d.querySelector("span").textContent=r.name; d.querySelector("small").textContent=m(r.segs.reduce((a,k)=>a+(segs[k]?segs[k].len:0),0));
+    d.onclick=()=>{ sel=new Set(r.segs); $("name").value=r.name; $("type").value=r.type; refresh();
+      map.fitBounds(L.latLngBounds(r.segs.flatMap(k=>segs[k]?segs[k].pts:[])),{maxZoom:19}); };
+    d.querySelector("button").onclick=e=>{ e.stopPropagation(); roads=roads.filter(x=>x!==r); store(); refresh(); };
+    box.appendChild(d); });
+  $("count").textContent=roads.length+" named roads · "+Object.values(segs).filter(s=>roadOf(s.key)).length+" of "+Object.keys(segs).length+" pieces named";
+}
+function pick(k,e){
+  const r=roadOf(k), multi=e&&(e.shiftKey||e.ctrlKey);
+  if(r&&!sel.size&&!multi){ sel=new Set(r.segs); $("name").value=r.name; $("type").value=r.type; }
+  else { sel.has(k)?sel.delete(k):sel.add(k); }
+  refresh();
+}
+$("save").onclick=()=>{
+  const name=$("name").value.trim(); if(!sel.size) return alert("Select some road pieces first.");
+  if(!name) return $("name").focus();
+  roads.forEach(r=>r.segs=r.segs.filter(k=>!sel.has(k)));              // a piece belongs to one road only
+  roads=roads.filter(r=>r.segs.length);
+  let r=roads.find(r=>r.name.toLowerCase()===name.toLowerCase());
+  if(!r){ r={name,type:$("type").value,segs:[]}; roads.push(r); } r.type=$("type").value;
+  r.segs.push(...sel); sel=new Set(); $("name").value=""; store(); refresh();
+};
+$("del").onclick=()=>{ roads.forEach(r=>r.segs=r.segs.filter(k=>!sel.has(k))); roads=roads.filter(r=>r.segs.length); sel=new Set(); store(); refresh(); };
+$("none").onclick=()=>{ sel=new Set(); refresh(); };
+$("box").onclick=()=>{ boxMode=!boxMode; $("box").textContent="Box select: "+(boxMode?"ON (drag on map)":"off"); $("box").className=boxMode?"on":"";
+  boxMode?map.dragging.disable():map.dragging.enable(); };
+let start=null, rect=null;
+map.on("mousedown",e=>{ if(boxMode){ start=e.latlng; rect=L.rectangle([start,start],{color:"#C2410C",weight:1,fillOpacity:.1,interactive:false}).addTo(map); }});
+map.on("mousemove",e=>{ if(start) rect.setBounds([start,e.latlng]); });
+map.on("mouseup",e=>{ if(!start) return; const b=L.latLngBounds(start,e.latlng); map.removeLayer(rect); start=null;
+  Object.values(segs).forEach(s=>{ if(b.contains(s.mid)) sel.add(s.key); }); refresh(); });
+$("dl").onclick=()=>{
+  const out=roads.map(r=>({name:r.name,type:r.type,length_m:+r.segs.reduce((a,k)=>a+(segs[k]?segs[k].len:0),0).toFixed(1),
+    segments:r.segs.filter(k=>segs[k]).map(k=>({length_m:+segs[k].len.toFixed(1),coordinates:segs[k].pts.map(p=>[+p[0].toFixed(7),+p[1].toFixed(7)])}))}));   // coordinates are [lat, lon]
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:"application/json"}));
+  a.download="roads_named.json"; a.click(); };
+
+(async()=>{
+  const [bound,bld,rd]=await Promise.all([get("campus_boundary.geojson"),get("uet_buildings.geojson"),get("uet_roads.geojson")]);
+  const bb=L.geoJSON(bound,{style:{color:"#0F766E",weight:2,dashArray:"6 6",fill:false,interactive:false}}).addTo(map);
+  map.invalidateSize(); map.fitBounds(bb.getBounds());
+  L.geoJSON(bld,{style:{color:"#C9D0C2",weight:1,fillColor:"#DDE3D6",fillOpacity:1,interactive:false}}).addTo(map);
+  const osmName={};
+  rd.features.forEach(f=>{                                  // merge the two directions of each piece into one
+    const c=f.geometry.coordinates, a=c[0].join(), z=c[c.length-1].join();
+    const key=[a<z?a:z, a<z?z:a, Math.round(f.properties.length*10)].join("|");
+    if(segs[key]) return;
+    const pts=c.map(p=>[p[1],p[0]]);                         // GeoJSON [lon,lat] -> Leaflet [lat,lon]
+    const s=segs[key]={key,pts,len:f.properties.length,mid:pts[Math.floor(pts.length/2)]};
+    s.casing=L.polyline(pts,{color:"#fff",weight:10,interactive:false,lineCap:"round"}).addTo(map);
+    s.line=L.polyline(pts,{weight:4,interactive:false,lineCap:"round",lineJoin:"round"}).addTo(map);
+    s.hit=L.polyline(pts,{weight:16,opacity:0,lineCap:"round"}).addTo(map).on("click",ev=>{ if(boxMode) return; L.DomEvent.stopPropagation(ev); pick(key,ev.originalEvent); });
+    let n=f.properties.name; if(Array.isArray(n)) n=n.filter(Boolean).join(" / "); if(typeof n==="string"&&n&&n!=="None"&&n!=="nan"&&!n.startsWith("[")) osmName[key]=n;
+  });
+  try{ roads=JSON.parse(localStorage.getItem(KEY))||[]; }catch(e){ roads=[]; }
+  if(!roads.length) Object.entries(osmName).forEach(([k,n])=>{ let r=roads.find(r=>r.name===n); if(!r){ r={name:n,type:"road",segs:[]}; roads.push(r); } r.segs.push(k); });
+  refresh();
+})().catch(e=>{ console.error(e); const c=$("coord"); c.hidden=false;
+  c.textContent="ERROR: "+e.message+" — open via http://localhost:8000/frontend/roads.html with the server started from the project root."; });
+</script>
+</body>
+</html>
