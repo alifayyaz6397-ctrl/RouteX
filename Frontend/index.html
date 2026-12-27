@@ -28,6 +28,16 @@ button.primary{background:var(--teal);border-color:var(--teal);color:#fff}
 .leaflet-container{background:var(--ground);font:inherit}
 .pin{width:26px;height:26px;border-radius:50%;border:3px solid #fff;color:#fff;font:700 13px/20px sans-serif;text-align:center;box-shadow:0 1px 3px #0005}
 .dot{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--teal)}
+.pinwrap{background:none;border:0}
+.medot{width:18px;height:18px;border-radius:50%;background:#2563EB;border:3px solid #fff;box-shadow:0 0 0 2px #2563EB55,0 1px 4px #0006}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 10px} summary{cursor:pointer;font-weight:600;font-size:14px}
+details>div{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.small{font-size:13px;color:var(--muted);margin:0;line-height:1.5}
+button.on{background:#E6F4F2;border-color:var(--teal);color:var(--teal)}
+#navBox{border:1px solid var(--teal);border-radius:10px;padding:14px;font-size:14px;line-height:1.7;display:flex;flex-direction:column;gap:6px}
+#navBox .big2{font-size:22px;font-weight:700}
+.leaflet-tooltip.nm{line-height:1.15;text-align:left;background:transparent;border:0;box-shadow:none;padding:0;color:#0F766E;font-weight:700;font-size:12px}
+.leaflet-tooltip.nm:before{display:none}
 .leaflet-control-attribution{font-size:11px}
 @media(max-width:800px){.app{flex-direction:column}aside{width:100%;max-height:50vh}}
 </style>
@@ -38,10 +48,20 @@ button.primary{background:var(--teal);border-color:var(--teal);color:#fff}
 <aside>
   <div><label for="q">Search a place</label><input id="q" type="search" placeholder="e.g. Library"></div>
   <div><label for="from">Start</label><select id="from"></select></div>
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <div class="row"><button id="locBtn">Show my location</button><button id="followBtn" disabled>Follow: off</button></div>
+    <p class="small" id="locStatus" aria-live="polite">Location is off.</p>
+    <details><summary>Test without GPS (fake location)</summary><div>
+      <button id="pickFake">Set fake location: click the map</button>
+      <div class="row"><select id="simSpeed" aria-label="Walking speed"><option value="1.4">Walking pace</option><option value="7" selected>Fast (5x)</option><option value="21">Very fast (15x)</option></select><button id="simBtn">Walk the route</button></div>
+      <p class="small">Press Find route first, then Walk the route. The blue dot walks along the route.</p>
+    </div></details>
+  </div>
   <div><div class="lbl">Destinations (in order)</div><div id="stops" style="display:flex;flex-direction:column;gap:8px;margin-top:6px"></div>
   <p id="hint" style="font-size:13px;color:var(--muted);margin:8px 0 0">Click a place on the map to add a stop.</p></div>
   <div class="row"><button class="primary" id="go">Find route</button><button id="clear" style="max-width:96px">Clear</button></div>
   <div id="result" hidden></div>
+  <div id="navBox" hidden></div>
 </aside>
 <div id="map"></div>
 </div>
@@ -49,6 +69,8 @@ button.primary{background:var(--teal);border-color:var(--teal);color:#fff}
 <script>
 const DATA = "../map_data/";            // serve the project ROOT, see README steps
 const API  = "/api/route";
+const INITIAL_ZOOM = 17.5;     // <- CHANGE THIS to open the map more zoomed in (bigger number) or less (smaller number)
+const ROAD_W_AT_17_5 = 11;     // <- road thickness in px at zoom 17.5; it doubles with every zoom level, exactly like the zoom animation
 const map = L.map("map", {zoomControl:true, attributionControl:true, zoomSnap:0.25});
 map.attributionControl.addAttribution("Map data © OpenStreetMap contributors");
 let places = [], byId = {}, stops = [], startId = null;
@@ -57,77 +79,346 @@ let routeLayer = L.layerGroup().addTo(map), markers = {};
 const get = f => fetch(DATA+f).then(r => { if(!r.ok) throw new Error(f); return r.json(); });
 
 // --- road styling: outline + white fill so roads look clean at every zoom
-const W = z => Math.max(2, (z-14)*1.6+3);
+const W = z => Math.max(2, Math.min(70, ROAD_W_AT_17_5 * Math.pow(2, z-17.5)));
 let roadLayers = [];
 function roads(gj){
   const foot = f => /footway|path|pedestrian|steps|track/.test(f.properties.highway);
   const mk = (color, extra, filter) => L.geoJSON(gj, {filter, style: f => ({color, lineCap:"round", lineJoin:"round", interactive:false, ...extra(f)})}).addTo(map);
   const main = f => !foot(f), small = foot;
   const set = (l, k) => roadLayers.push([l, k]);
-  set(mk("#C3CABD", ()=>({weight:W(16)+3}), main), [1,3]);
-  set(mk("#FFFFFF", ()=>({weight:W(16)}),   main), [1,0]);
-  set(mk("#B7BFB0", ()=>({weight:1.5, dashArray:"4 4"}), small), [0,0]);
-  const fit = () => { const z = map.getZoom(); roadLayers.forEach(([l,[a,o]]) => { if(a) l.setStyle({weight: W(z)+o}); }); };
-  map.on("zoomend", fit); fit();
+  set(mk("#C3CABD", ()=>({weight:1}), main),  "casing");
+  set(mk("#FFFFFF", ()=>({weight:1}), main),  "fill");
+  set(mk("#B7BFB0", ()=>({weight:1}), small), "foot");
+  const fit = () => { const w = W(map.getZoom());       // every width (outline, footpath, dashes) is a multiple of w, so all of it grows and shrinks together
+    roadLayers.forEach(([l,kind]) => l.setStyle(kind==="casing" ? {weight:w*1.3} : kind==="fill" ? {weight:w}
+      : {weight:Math.max(1,w*0.16), dashArray:`${(w*0.4).toFixed(1)} ${(w*0.4).toFixed(1)}`})); };
+  map.on("zoomend", () => { fit(); restyleRoute(); }); fit();
+}
+
+/* ---------- place icons (same pins as the editor) ---------- */
+const BASE = {
+ institute:{type:"department",color:"#3B78D6",g:'<path d="M2 8 12 3l10 5z"/><rect x="4" y="10" width="2.6" height="7"/><rect x="8.6" y="10" width="2.6" height="7"/><rect x="13" y="10" width="2.6" height="7"/><rect x="17.4" y="10" width="2.6" height="7"/><rect x="2" y="19" width="20" height="2.2"/>'},
+ auditorium:{type:"facility",color:"#8160B0",g:'<rect x="3" y="3" width="18" height="2.2"/><path d="M3 5h3l1 6-4 1zM21 5h-3l-1 6 4 1z"/><circle cx="7.5" cy="14" r="2"/><circle cx="12" cy="13" r="2"/><circle cx="16.5" cy="14" r="2"/><path d="M4 21a3.5 3.5 0 0 1 7 0zM8.5 21a3.5 3.5 0 0 1 7 0zM13 21a3.5 3.5 0 0 1 7 0z"/>'},
+ park:{type:"park",color:"#5FA85C",g:'<circle cx="12" cy="8" r="5"/><circle cx="7.5" cy="12" r="3.6"/><circle cx="16.5" cy="12" r="3.6"/><rect x="11" y="13" width="2.2" height="8"/><rect x="6" y="20" width="12" height="1.6"/>'},
+ cafe:{type:"cafeteria",color:"#F39A2B",g:'<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="2.5" y="20" width="17" height="1.6" rx=".8"/><path d="M7 3c-1 1.5 1 2.5 0 4M11 3c-1 1.5 1 2.5 0 4M15 3c-1 1.5 1 2.5 0 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>'},
+ library:{type:"library",color:"#1FA198",g:'<path d="M12 6C10 4.5 6 4 3 5v13c3-1 7-.5 9 1z"/><path d="M12 6c2-1.5 6-2 9-1v13c-3-1-7-.5-9 1z"/>'},
+ hostel:{type:"hostel",color:"#E0728A",g:'<rect x="3" y="5" width="2.2" height="14"/><rect x="3" y="12.5" width="18" height="2.4"/><rect x="6" y="8" width="5" height="3.2" rx="1.6"/><rect x="12" y="9" width="9" height="3" rx="1"/><rect x="18.8" y="14" width="2.2" height="5"/>'},
+ house:{type:"residence",color:"#C58853",g:'<path d="M2 12 12 3l10 9h-3v9H5v-9z"/><rect x="9" y="13" width="2.4" height="2.4" fill="#fff"/><rect x="12.6" y="13" width="2.4" height="2.4" fill="#fff"/><rect x="9" y="16.4" width="2.4" height="2.4" fill="#fff"/><rect x="12.6" y="16.4" width="2.4" height="2.4" fill="#fff"/>'},
+ road:{type:"road",color:"#8E939C",g:'<path d="M9 3h6l4 18H5z"/><rect x="11.3" y="5.5" width="1.4" height="3" fill="#fff"/><rect x="11.3" y="11" width="1.4" height="3" fill="#fff"/><rect x="11.3" y="16.5" width="1.4" height="3" fill="#fff"/>'}
+};
+const fullPin = {};                                   // custom icon image -> is it already a complete pin shape?
+const info = p => p.icon_data ? {data:p.icon_data, full:!!fullPin[p.icon_data], color:"#0F766E"}
+                              : (BASE[p.icon] || Object.values(BASE).find(b => b.type===p.type) || BASE.institute);
+function pin(i, w){
+  const h = Math.round(w*1.3);
+  if(i.data && i.full) return `<img src="${i.data}" style="width:${w}px;height:${h}px;object-fit:contain" alt="">`;
+  const inner = i.data ? `<image href="${i.data}" x="10" y="9" width="20" height="20" preserveAspectRatio="xMidYMid meet"/>`
+    : `<svg x="10" y="9" width="20" height="20" viewBox="0 0 24 24" fill="${i.color}" style="color:${i.color}">${i.g}</svg>`;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 40 52"><path d="M20 51S3 31 3 19a17 17 0 0 1 34 0c0 12-17 32-17 32z" fill="${i.color}"/><circle cx="20" cy="19" r="12.5" fill="#fff"/>${inner}</svg>`;
+}
+function iconFor(p){
+  const i = stops.indexOf(p.id), isStart = p.id === startId;
+  if(isStart || i>=0) return L.divIcon({className:"", iconSize:[26,26], iconAnchor:[13,13], tooltipAnchor:[14,0],
+    html:`<div class="pin" style="background:${isStart||i<doneCount?"#15803D":"#C2410C"}">${isStart?"S":(i<doneCount?"✓":i+1)}</div>`});
+  return L.divIcon({className:"pinwrap", html:pin(info(p),34), iconSize:[34,44], iconAnchor:[17,44], tooltipAnchor:[14,-22]});
+}
+
+/* ---------- names: wrap long names, shorten with ".." only where they would overlap ---------- */
+let dtimer = null;
+function nameVariants(name){
+  const words = name.trim().split(/\s+/), out = [], seen = new Set();
+  const add = ls => { const k = ls.join("\n"); if(!seen.has(k)){ seen.add(k); out.push(ls); } };
+  const wrap = mc => { const L2=[]; let cur=""; words.forEach(w => { if(cur && (cur+" "+w).length>mc){ L2.push(cur); cur=w; } else cur = cur ? cur+" "+w : w; }); L2.push(cur); return L2; };
+  [18,14,11,9].forEach(mc => add(wrap(mc)));
+  const L2 = wrap(10);
+  for(let keep=Math.min(L2.length,3); keep>=1; keep--){ const ls=L2.slice(0,keep); if(keep<L2.length) ls[keep-1]=ls[keep-1].slice(0,8).replace(/\s+$/,"")+".."; add(ls); }
+  [8,6,4].forEach(n => add([name.slice(0,n).trim()+".."]));
+  return out;
+}
+const overlap = (a,b,pad) => !(a.right+pad<b.left||a.left-pad>b.right||a.bottom+pad<b.top||a.top-pad>b.bottom);
+const box = e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
+function declutter(){
+  const items = places.map(p => ({p, mk:markers[p.id]})).filter(x => x.mk && x.mk.getTooltip() && x.mk.getTooltip().getElement());
+  items.forEach(it => { const t=it.mk.getTooltip(); it.v=nameVariants(it.p.name); it.pin=box(it.mk.getElement());
+    it.r = it.v.map(ls => { t.setContent(ls.map(esc).join("<br>")); return box(t.getElement()); }); it.i=0; });
+  for(let g=0; g<600; g++){
+    let worst=null, wa=-1;
+    items.forEach(a => { if(a.i>=a.v.length-1) return; const ra=a.r[a.i];
+      if(items.some(b => b!==a && (overlap(ra,b.r[b.i],3)||overlap(ra,b.pin,3)))){ const ar=(ra.right-ra.left)*(ra.bottom-ra.top); if(ar>wa){ wa=ar; worst=a; } } });
+    if(!worst) break; worst.i++;
+  }
+  for(let ch=true; ch;){ ch=false;
+    items.forEach(a => { if(a.i>0){ const r=a.r[a.i-1]; if(!items.some(b => b!==a && (overlap(r,b.r[b.i],3)||overlap(r,b.pin,3)))){ a.i--; ch=true; } } }); }
+  items.forEach(it => { const t=it.mk.getTooltip(); t.setContent(it.v[it.i].map(esc).join("<br>")); t.getElement().style.visibility="visible"; });
+}
+const scheduleDeclutter = () => { clearTimeout(dtimer); dtimer = setTimeout(declutter, 40); };
+
+/* ---------- road names, written along the road ---------- */
+const svgNS = "http://www.w3.org/2000/svg";
+let lab = null, namedRoads = [];                      // namedRoads: [{name, pieces:[[ [lat,lon],... ], ...]}]
+function chains(r){                                    // join a road's pieces end-to-end into longer lines
+  const items = r.pieces.map(pts => ({pts})), at = {}, key = p => p.join();
+  items.forEach(it => [key(it.pts[0]), key(it.pts[it.pts.length-1])].forEach(e => (at[e]=at[e]||[]).push(it)));
+  const used = new Set(), out = [];
+  const grow = (pts, atEnd) => { for(;;){
+      const e = key(atEnd ? pts[pts.length-1] : pts[0]), c = at[e];
+      if(!c || c.length!==2) return pts;
+      const nx = c.find(x => !used.has(x)); if(!nx) return pts; used.add(nx);
+      let q = nx.pts; if(key(atEnd ? q[0] : q[q.length-1]) !== e) q = q.slice().reverse();
+      pts = atEnd ? pts.concat(q.slice(1)) : q.slice(0,-1).concat(pts); } };
+  items.forEach(it => { if(used.has(it)) return; used.add(it); out.push(grow(grow(it.pts.slice(),true),false)); });
+  return out;
+}
+function drawLabels(){
+  if(!lab){ lab = document.createElementNS(svgNS,"svg"); lab.setAttribute("class","leaflet-zoom-animated");
+    lab.style.cssText = "position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none"; map.getPane("overlayPane").appendChild(lab); }
+  lab.innerHTML = ""; const z = map.getZoom(), fs = W(z)*0.75; let n = 0;
+  lab._z = z; lab._ref = map.getCenter(); lab._p0 = map.latLngToLayerPoint(lab._ref);
+  lab.style.transition = "none"; L.DomUtil.setTransform(lab, L.point(0,0), 1);
+  if(fs < 6) return;                                    // road too thin for readable text: names appear when you zoom in
+  namedRoads.forEach(r => chains(r).forEach(ch => {
+    let px = ch.map(p => map.latLngToLayerPoint(p)); if(px[px.length-1].x < px[0].x) px = px.reverse();
+    let len = 0; for(let i=1;i<px.length;i++) len += px[i].distanceTo(px[i-1]);
+    const tw = r.name.length*fs*0.62, reps = Math.max(1, Math.floor(len/(tw*4)));
+    if(len < tw+16) return;
+    const id = "rp"+(n++), path = document.createElementNS(svgNS,"path");
+    path.setAttribute("id",id); path.setAttribute("fill","none"); path.setAttribute("d","M"+px.map(p => p.x.toFixed(1)+" "+p.y.toFixed(1)).join("L")); lab.appendChild(path);
+    for(let i=0;i<reps;i++){ const t = document.createElementNS(svgNS,"text"); t.setAttribute("font-size",fs); t.setAttribute("font-weight","700");
+      t.setAttribute("fill","#0F766E"); t.setAttribute("dy",(fs*0.35).toFixed(1)); t.setAttribute("font-family","system-ui,Arial,sans-serif");
+      const tp = document.createElementNS(svgNS,"textPath"); tp.setAttribute("href","#"+id); tp.setAttribute("startOffset",((i+0.5)/reps*100)+"%"); tp.setAttribute("text-anchor","middle");
+      tp.textContent = r.name; t.appendChild(tp); lab.appendChild(t); }
+  }));
+}
+map.on("zoomanim", e => { if(!lab || !lab._ref) return;       // keep the road names glued to the roads while zooming
+  const sc = map.getZoomScale(e.zoom, lab._z), p1 = map._latLngToNewLayerPoint(lab._ref, e.zoom, e.center);
+  lab.style.transformOrigin = "0 0"; lab.style.transition = "transform 0.25s cubic-bezier(0,0,0.25,1)";   // same timing curve Leaflet uses for the roads
+  L.DomUtil.setTransform(lab, p1.subtract(lab._p0.multiplyBy(sc)), sc); });
+map.on("moveend zoomend viewreset", () => { if(lab) drawLabels(); scheduleDeclutter(); });
+function loadRoadNames(rdFull){                        // preferred: roads_named.geojson, then roads_named.json, then names inside uet_roads.geojson
+  const fromGeo = gj => { const m = {}; gj.features.forEach(f => { let n = f.properties && f.properties.name; if(Array.isArray(n)) n = n.filter(Boolean).join(" / ");
+      if(typeof n!=="string" || !n || n==="None" || n==="nan" || n.startsWith("[")) return;
+      const lines = f.geometry.type==="LineString" ? [f.geometry.coordinates] : f.geometry.type==="MultiLineString" ? f.geometry.coordinates : [];
+      lines.forEach(c => (m[n]=m[n]||[]).push(c.map(p => [p[1],p[0]]))); }); return m; };
+  const done = m => { const seen = new Set(); namedRoads = Object.entries(m).map(([name,ps]) => ({name, pieces:ps.filter(p => { const a=p[0].join(), z=p[p.length-1].join(), k=[a<z?a:z,a<z?z:a,p.length].join("|"); if(seen.has(k)) return false; seen.add(k); return p.length>1; })})); };
+  return get("roads_named.geojson").then(g => done(fromGeo(g)))
+    .catch(() => get("roads_named.json").then(arr => { const m={}; arr.forEach(r => (m[r.name]=m[r.name]||[]).push(...r.segments.map(s => s.coordinates))); done(m); }))
+    .catch(() => done(fromGeo(rdFull)));
+}
+
+/* =====================================================================
+   LIVE LOCATION + NAVIGATION  (steps 1-4: show me, start from me, progress, arrival)
+   One function, onPosition(), receives every location - from real GPS or from the fake-location tools.
+   ===================================================================== */
+const ME = "__me__", ARRIVE_M = 20, MAX_ACC_M = 50, WALK_MPS = 1.4;
+const $ = id => document.getElementById(id);
+let me = null, source = "none", gpsId = null, follow = false, pickFake = false, campusBounds = null;
+let meDot = null, meAcc = null, firstFix = true;
+let route = null, routePts = [], cum = [0], routeLen = 0, routeLines = [], walked = null;
+let navActive = false, doneCount = 0, navSeg = 0, navAlong = 0, navMsg = "", simTimer = null, simAlong = 0;
+const nameOf = id => id===ME ? "My location" : (byId[id] ? byId[id].name : id);
+const fmt = m => m>=1000 ? (m/1000).toFixed(2)+" km" : Math.round(m)+" m";
+const status = t => { $("locStatus").textContent = t; };
+const hav = (a,b) => { const p=Math.PI/180, dp=(b[0]-a[0])*p, dl=(b[1]-a[1])*p, x=Math.sin(dp/2)**2+Math.cos(a[0]*p)*Math.cos(b[0]*p)*Math.sin(dl/2)**2; return 12742000*Math.asin(Math.sqrt(x)); };
+
+function restyleRoute(){ const w = W(map.getZoom()); routeLines.forEach(([l,k]) => l.setStyle({weight: k==="c" ? w*0.95 : w*0.6})); }
+
+/* ---- step 1: the blue dot ---- */
+function drawMe(){
+  const ll = [me.lat, me.lon];
+  if(!meDot){
+    meAcc = L.circle(ll, {radius:me.acc, color:"#2563EB", weight:1, fillColor:"#2563EB", fillOpacity:.12, interactive:false}).addTo(map);
+    meDot = L.marker(ll, {icon:L.divIcon({className:"", html:'<div class="medot"></div>', iconSize:[18,18], iconAnchor:[9,9]}), interactive:false, keyboard:false, zIndexOffset:1000}).addTo(map);
+  } else { meDot.setLatLng(ll); meAcc.setLatLng(ll); meAcc.setRadius(me.acc); }
+}
+function removeMe(){ if(meDot){ map.removeLayer(meDot); map.removeLayer(meAcc); meDot = meAcc = null; } me = null; firstFix = true; $("followBtn").disabled = true; }
+const inCampus = p => campusBounds && campusBounds.pad(0.1).contains([p.lat, p.lon]);
+
+function onPosition(p){
+  me = p; drawMe(); $("followBtn").disabled = false;
+  if(!inCampus(p)){
+    const c = campusBounds ? campusBounds.getCenter() : null;
+    status(`Location on, but you are ${c ? fmt(hav([p.lat,p.lon],[c.lat,c.lng])) : "far"} from the campus, so the dot is outside the map. Use the fake location to test.`);
+  } else {
+    status(`Location on - accuracy about ${Math.round(p.acc)} m${p.fake ? " (fake location)" : ""}`);
+    if(firstFix && !p.fake){ map.setView([p.lat,p.lon], Math.max(map.getZoom(), 18)); }
+    else if(follow){ map.panTo([p.lat,p.lon], {animate:true, duration:0.25}); }
+  }
+  firstFix = false;
+  if(navActive){
+    if(p.fake || p.acc <= MAX_ACC_M) navUpdate(p);
+    else status(`Location on - accuracy ${Math.round(p.acc)} m is too low for navigation, waiting for a better signal`);
+  }
+}
+function startGps(){
+  if(!navigator.geolocation){ status("This browser does not support location."); return; }
+  if(window.isSecureContext === false){ status("Location only works on localhost or https. Open the page as http://127.0.0.1:8000/"); return; }
+  stopSim(); source = "gps"; $("locBtn").textContent = "Hide my location"; $("locBtn").classList.add("on"); status("Waiting for your location...");
+  gpsId = navigator.geolocation.watchPosition(
+    pos => onPosition({lat:pos.coords.latitude, lon:pos.coords.longitude, acc:pos.coords.accuracy||50, fake:false}),
+    err => status(err.code===1 ? "Location permission was denied. Allow it in the browser's address bar." : err.code===2 ? "Your position is not available right now." : "Getting your location took too long."),
+    {enableHighAccuracy:true, maximumAge:1000, timeout:20000});
+}
+function stopGps(){ if(gpsId !== null){ navigator.geolocation.clearWatch(gpsId); gpsId = null; } }
+function hideMe(){ stopGps(); stopSim(); source = "none"; removeMe(); $("locBtn").textContent = "Show my location"; $("locBtn").classList.remove("on"); status("Location is off."); }
+$("locBtn").onclick = () => { source==="none" ? startGps() : hideMe(); };
+$("followBtn").onclick = () => { follow = !follow; $("followBtn").textContent = "Follow: "+(follow?"on":"off"); $("followBtn").classList.toggle("on", follow); if(follow && me && inCampus(me)) map.panTo([me.lat,me.lon]); };
+
+/* ---- fake location (for testing on a laptop) ---- */
+function setFake(lat, lon){ stopGps(); source = "fake"; $("locBtn").textContent = "Hide my location"; $("locBtn").classList.add("on"); onPosition({lat, lon, acc:5, fake:true}); }
+$("pickFake").onclick = () => { pickFake = !pickFake; $("pickFake").classList.toggle("on", pickFake); map.getContainer().style.cursor = pickFake ? "crosshair" : ""; };
+map.on("click", e => { if(!pickFake) return; $("pickFake").click(); setFake(e.latlng.lat, e.latlng.lng); });
+
+function pointAt(s){
+  s = Math.max(0, Math.min(routeLen, s)); let i = 0; while(i < cum.length-2 && cum[i+1] < s) i++;
+  const A = routePts[i], B = routePts[i+1] || A, t = (s-cum[i]) / ((cum[i+1]-cum[i]) || 1);
+  return [A[0]+(B[0]-A[0])*t, A[1]+(B[1]-A[1])*t];
+}
+function stopSim(){ if(simTimer){ clearInterval(simTimer); simTimer = null; } $("simBtn").textContent = "Walk the route"; $("simBtn").classList.remove("on"); }
+$("simBtn").onclick = () => {
+  if(simTimer){ stopSim(); return; }
+  if(!route || routePts.length < 2){ status("Press Find route first, then Walk the route."); return; }
+  stopGps(); source = "fake"; $("locBtn").textContent = "Hide my location"; $("locBtn").classList.add("on");
+  if(!navActive) beginNav();
+  simAlong = navAlong; $("simBtn").textContent = "Stop walking"; $("simBtn").classList.add("on");
+  simTimer = setInterval(() => {
+    simAlong = Math.min(routeLen, simAlong + (+$("simSpeed").value) * 0.5);
+    const q = pointAt(simAlong); onPosition({lat:q[0], lon:q[1], acc:5, fake:true});
+    if(simAlong >= routeLen || !navActive) stopSim();
+  }, 500);
+};
+
+/* ---- steps 3 and 4: progress along the route, arrival at stops ---- */
+function setRoute(d){
+  route = d; routePts = d.coordinates; cum = [0];
+  for(let i=1; i<routePts.length; i++) cum.push(cum[i-1] + hav(routePts[i-1], routePts[i]));
+  routeLen = cum[cum.length-1];
+}
+function locate(lat, lon){                              // nearest point of the route to (lat, lon)
+  const k = 111320*Math.cos(lat*Math.PI/180), kk = 110540; let best = null;
+  const scan = (lo, hi) => { for(let i=lo; i<=hi; i++){
+    const A = routePts[i], B = routePts[i+1];
+    const ax=(A[1]-lon)*k, ay=(A[0]-lat)*kk, dx=(B[1]-A[1])*k, dy=(B[0]-A[0])*kk, l2=dx*dx+dy*dy;
+    const t = l2 ? Math.max(0, Math.min(1, -(ax*dx+ay*dy)/l2)) : 0, px=ax+t*dx, py=ay+t*dy, d=Math.hypot(px,py);
+    if(!best || d < best.off) best = {i, off:d, along:cum[i]+t*(cum[i+1]-cum[i]), pt:[lat+py/kk, lon+px/k]}; } };
+  // only look a short way ahead and never beyond the next stop, so a route that doubles back over the same road is not confused
+  const lim = cum[route.stop_indices[Math.min(doneCount+1, route.stop_indices.length-1)]] + 25;
+  const last = maxAlong => { let i = 0; while(i < routePts.length-2 && cum[i+1] <= maxAlong) i++; return i; };
+  scan(Math.max(0, navSeg-3), last(Math.min(lim, navAlong+300)));
+  if(best.off > 60) scan(0, last(lim));
+  return best;
+}
+function navUpdate(p){
+  if(routePts.length < 2) return;
+  const loc = locate(p.lat, p.lon); navSeg = loc.i; navAlong = loc.along;
+  walked.setLatLngs([...routePts.slice(0, loc.i+1), loc.pt]);                // the part already walked turns grey
+  while(doneCount < stops.length){                                           // arrival at the next stop
+    const pl = byId[stops[doneCount]];
+    if(hav([p.lat,p.lon], [pl.latitude,pl.longitude]) > ARRIVE_M) break;
+    navMsg = "Arrived at " + pl.name; doneCount++; render();
+  }
+  if(doneCount >= stops.length){ walked.setLatLngs(routePts); navActive = false; stopSim(); navMsg = "You have arrived at your last stop."; }
+  showNav(loc.off);
+}
+function beginNav(){
+  if(!route) return;
+  navActive = true; doneCount = 0; navSeg = 0; navAlong = 0; navMsg = ""; follow = true;
+  $("followBtn").textContent = "Follow: on"; $("followBtn").classList.add("on");
+  walked.setLatLngs([]); render(); showNav(0);
+  if(me && (me.fake || me.acc <= MAX_ACC_M)) navUpdate(me);
+}
+function stopNav(){ navActive = false; stopSim(); showNav(0); }
+function showNav(off){
+  const box = $("navBox");
+  if(!route){ box.hidden = true; return; }
+  box.hidden = false;
+  if(navActive){
+    const rem = Math.max(0, routeLen-navAlong), toNext = Math.max(0, cum[route.stop_indices[doneCount+1]] - navAlong);
+    box.innerHTML = `<div class="lbl">Navigating</div><div class="big2">${fmt(rem)} left · about ${Math.max(1,Math.round(rem/WALK_MPS/60))} min</div>
+      <div>Next stop: <b>${esc(nameOf(stops[doneCount]))}</b> · ${fmt(toNext)}</div>
+      ${off>25 ? `<div style="color:#C2410C">You are ${Math.round(off)} m away from the route</div>` : ""}
+      ${navMsg ? `<div style="color:#15803D">${esc(navMsg)}</div>` : ""}<button id="navStop">Stop navigation</button>`;
+    $("navStop").onclick = stopNav;
+  } else if(doneCount >= stops.length && doneCount > 0){
+    box.innerHTML = `<div class="big2" style="color:#15803D">You have arrived</div><div>${esc(navMsg)}</div><button id="navAgain">Navigate again</button>`;
+    $("navAgain").onclick = () => { beginNav(); };
+  } else {
+    box.innerHTML = `<div class="lbl">Navigation</div><div>Follow this route with your location (or the fake location).</div><button class="primary" id="navStart">Start navigation</button>`;
+    $("navStart").onclick = () => { if(source==="none") startGps(); beginNav(); };
+  }
+}
+function clearAll(){
+  stopSim(); navActive = false; doneCount = 0; navMsg = ""; route = null; routePts = []; routeLines = [];
+  stops = []; routeLayer.clearLayers(); $("result").hidden = true; $("navBox").hidden = true; render();
 }
 
 function slug(s){return s}
 function render(){
   const sel = document.getElementById("from");
-  sel.innerHTML = places.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  sel.innerHTML = `<option value="__me__">My location (GPS or fake)</option>` + places.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
   sel.value = startId; 
   const box = document.getElementById("stops"); box.innerHTML = "";
   stops.forEach((id, i) => {
     const d = document.createElement("div"); d.className = "stop";
-    d.innerHTML = `<i>${i+1}</i><span></span><button aria-label="Remove stop">×</button>`;
+    d.innerHTML = `<i style="${i<doneCount?"background:#15803D":""}">${i<doneCount?"✓":i+1}</i><span></span><button aria-label="Remove stop">×</button>`;
     d.querySelector("span").textContent = byId[id].name;
     d.querySelector("button").onclick = () => { stops.splice(i,1); render(); };
     box.appendChild(d);
   });
-  Object.entries(markers).forEach(([id, m]) => {
-    const i = stops.indexOf(id), isStart = id === startId;
-    m.setIcon(L.divIcon({className:"", iconSize:[26,26], iconAnchor:[13,13],
-      html: (isStart||i>=0) ? `<div class="pin" style="background:${isStart?"#15803D":"#C2410C"}">${isStart?"S":i+1}</div>` : `<div class="dot"></div>`}));
-  });
+  Object.entries(markers).forEach(([id, m]) => m.setIcon(iconFor(byId[id])));
+  scheduleDeclutter();
 }
 const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function addStop(id){ if(id!==startId && !stops.includes(id)){ stops.push(id); render(); } }
 
 async function go(){
-  const out = document.getElementById("result"); out.hidden = false;
+  const out = $("result"); out.hidden = false;
+  stopSim(); navActive = false; doneCount = 0; navMsg = ""; $("navBox").hidden = true; render();
   if(!stops.length){ out.textContent = "Add at least one destination."; return; }
-  out.textContent = "Calculating…"; routeLayer.clearLayers();
+  let body = {source_id:startId, destination_ids:stops};
+  if(startId === ME){
+    if(!me){ out.textContent = "Start is 'My location', but there is no location yet. Press Show my location, or set a fake location."; return; }
+    body = {source_lat:me.lat, source_lon:me.lon, destination_ids:stops};
+  }
+  out.textContent = "Calculating…"; routeLayer.clearLayers(); routeLines = [];
   try{
-    const r = await fetch(API, {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({source_id:startId, destination_ids:stops})});
-    const d = await r.json(); if(!r.ok) throw new Error(d.detail || "No route found");
-    L.polyline(d.coordinates, {color:"#fff", weight:11, lineCap:"round"}).addTo(routeLayer);
-    L.polyline(d.coordinates, {color:"#C2410C", weight:6, lineCap:"round", lineJoin:"round"}).addTo(routeLayer);
+    const r = await fetch(API, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const d = await r.json(); if(!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "No route found");
+    routeLines = [[L.polyline(d.coordinates, {color:"#fff", lineCap:"round", lineJoin:"round"}).addTo(routeLayer), "c"],
+                  [L.polyline(d.coordinates, {color:"#C2410C", lineCap:"round", lineJoin:"round"}).addTo(routeLayer), "l"]];
+    walked = L.polyline([], {color:"#8A918A", lineCap:"round", lineJoin:"round"}).addTo(routeLayer); routeLines.push([walked, "l"]);
+    restyleRoute(); setRoute(d);
     map.fitBounds(L.latLngBounds(d.coordinates), {padding:[60,60]});
     out.innerHTML = `<div class="big">${Math.round(d.total_distance_m).toLocaleString()} m · ≈ ${Math.round(d.estimated_time_min)} min</div>` +
-      (d.legs||[]).map(l => `${esc(byId[l.from]?.name||l.from)} → ${esc(byId[l.to]?.name||l.to)} · ${Math.round(l.distance_m)} m`).join("<br>");
+      (d.legs||[]).map(l => `${esc(nameOf(l.from))} → ${esc(nameOf(l.to))} · ${Math.round(l.distance_m)} m`).join("<br>");
+    showNav(0);
   }catch(e){ out.textContent = "Could not get a route: " + e.message + " (is the backend running?)"; }
 }
 
 (async () => {
   const [bound, bld, rd] = await Promise.all([get("campus_boundary.geojson"), get("uet_buildings.geojson"), get("uet_roads.geojson")]);
   const b = L.geoJSON(bound, {style:{color:"#0F766E", weight:2, dashArray:"6 6", fill:false, interactive:false}}).addTo(map);
-  map.fitBounds(b.getBounds()); map.setMaxBounds(b.getBounds().pad(0.3));
+  map.fitBounds(b.getBounds());
+  map.setMinZoom(map.getZoom() - 0.5); map.setMaxZoom(20);                           // limits: a little less than the whole campus .. very close
+  map.setView(b.getBounds().getCenter(), INITIAL_ZOOM, {animate:false});            // <- the map OPENS here (zoom set by INITIAL_ZOOM at the top)
+  map.setMaxBounds(b.getBounds().pad(0.3)); campusBounds = b.getBounds();
   L.geoJSON(bld, {style:{color:"#C9D0C2", weight:1, fillColor:"#DDE3D6", fillOpacity:1, interactive:false}}).addTo(map);
   roads(rd);
   places = await get("locations.json"); places.forEach(p => byId[p.id] = p);
   startId = places[0]?.id;
+  await Promise.all([...new Set(places.filter(p => p.icon_data).map(p => p.icon_data))].map(d => new Promise(res => {   // custom image that is already a pin shape (taller than wide)?
+    const im = new Image(); im.onload = () => { fullPin[d] = im.naturalHeight/im.naturalWidth > 1.15; res(); }; im.onerror = res; im.src = d; })));
   places.forEach(p => {
-    markers[p.id] = L.marker([p.latitude, p.longitude], {title:p.name}).addTo(map)  // [lat, lon] for Leaflet
-      .bindTooltip(p.name).on("click", () => addStop(p.id));
+    markers[p.id] = L.marker([p.latitude, p.longitude], {icon:iconFor(p)}).addTo(map)  // [lat, lon] for Leaflet
+      .bindTooltip(p.name, {permanent:true, direction:"right", className:"nm"}).on("click", () => addStop(p.id));
   });
   render();
+  await loadRoadNames(rd); drawLabels();
 })().catch(e => alert("Could not load map data: " + e.message + "\nRun build_map.py, then serve the project root (see README)."));
 
 document.getElementById("from").onchange = e => { startId = e.target.value; stops = stops.filter(s => s!==startId); render(); };
 document.getElementById("go").onclick = go;
-document.getElementById("clear").onclick = () => { stops = []; routeLayer.clearLayers(); document.getElementById("result").hidden = true; render(); };
+document.getElementById("clear").onclick = clearAll;
 document.getElementById("q").oninput = e => {
   const t = e.target.value.toLowerCase(); const p = places.find(p => p.name.toLowerCase().includes(t));
   if(t && p){ map.setView([p.latitude, p.longitude], 18); markers[p.id].openTooltip(); }
